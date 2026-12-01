@@ -31,6 +31,8 @@ const CABINET_TYPES = {
   beaded_shaker:  { label: "Beaded Shaker",  rate: 6, color: "#a67c52" },
   oak_shaker:     { label: "Oak Shaker",     rate: 5, color: "#8b6f3f" },
   fluted_reeded:  { label: "Fluted/Reeded",  rate: 4, color: "#6b4f2a" },
+  bandsawn_oak:   { label: "Bandsawn Oak",   rate: 6, color: "#7a5c34" },
+  fenix:          { label: "Fenix",          rate: 7, color: "#5f6b6d" },
 };
 
 const STAGE_COLORS = {
@@ -425,7 +427,7 @@ function newJob() {
   return {
     id: "job_" + Math.random().toString(36).slice(2, 9),
     name: "",
-    cabinets: { painted_shaker: 0, beaded_shaker: 0, oak_shaker: 0, fluted_reeded: 0 },
+    cabinets: { painted_shaker: 0, beaded_shaker: 0, oak_shaker: 0, fluted_reeded: 0, bandsawn_oak: 0, fenix: 0 },
     features: [],            // array of { id, key, count, customDays, customLabel }
     targetInstallWeek: "",   // ISO date for target install start
     installOverride: "",     // ISO date for manual drag-and-drop override (takes priority over target)
@@ -4792,7 +4794,7 @@ function JobEditor({ job, onUpdate, onDelete }) {
               type="number"
               min="0"
               style={styles.numInput}
-              value={job.cabinets[key]}
+              value={job.cabinets[key] ?? 0}
               onChange={e => onUpdate({
                 cabinets: { ...job.cabinets, [key]: parseInt(e.target.value) || 0 }
               })}
@@ -6326,7 +6328,7 @@ function WhatIfModal({ existingJobs, holidays, settings, onClose, onConvertToJob
                     <input
                       type="number" min="0"
                       style={styles.numInput}
-                      value={hypoJob.cabinets[key]}
+                      value={hypoJob.cabinets[key] ?? 0}
                       onChange={e => update({
                         cabinets: { ...hypoJob.cabinets, [key]: parseInt(e.target.value) || 0 }
                       })}
