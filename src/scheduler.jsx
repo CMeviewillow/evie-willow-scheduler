@@ -7727,12 +7727,21 @@ const FLOOR_STAGES = [
 // shows the cabinet-equivalent total worked out from those taps:
 //   painted: primer, mid coat and top coat each count 1/3 of a cabinet
 //   Rubio:   doors/frames and internals each count 1/2 of a cabinet
-//   lacquer: a cabinet counts 1; drawers and spice racks count their share
-//            of a day's lacquering (see LACQUER_PER_DAY)
-// LACQUER_PER_DAY: roughly how many of each the sprayshop could lacquer in a
-// full day doing only that. A drawer counts cabinets/drawers of a cabinet.
-// First-guess figures (2026-12-17) until the sprayshop confirms them.
-const LACQUER_PER_DAY = { cabinets: 9, drawers: 36, spiceRacks: 12 };
+//   lacquer: a cabinet counts 1; drawers and spice racks count their
+//            hands-on time as a share of one cabinet's spray time
+// One cabinet of spray time: the Spray stage is planned at the painted
+// shaker rate (9 a day in an 8.5-hour day), so about 57 minutes.
+const SPRAY_MINUTES_PER_CABINET = FULL_DAY_HOURS * 60 / CABINET_TYPES.painted_shaker.rate;
+// Hands-on lacquer minutes per item, both coats (lacquer has a pot life, so
+// both coats are always the same day; the hour's drying between coats isn't
+// counted, as the sprayshop works on other things meanwhile).
+//   drawer: 6 min spray (5 in 30 min) + 10 min sanding + 6 min spray = 22,
+//           from the sprayshop, 2026-12-17.
+//   spice rack: NOT yet confirmed — assumed 3 drawers' worth.
+const LACQUER_MINUTES = { drawer: 6 + 10 + 6, spiceRack: 3 * (6 + 10 + 6) };
+// Rounded to the nearest 0.05 of a cabinet so the floor sees round numbers
+// (a drawer = 0.4: one kitchen's ~18 drawers ≈ 7 cabinets).
+const lacquerWeight = (minutes) => Math.round(minutes / SPRAY_MINUTES_PER_CABINET * 20) / 20;
 const SPRAY_SECTIONS = [
   { key: "primer", name: "Primer", sub: "Doors & frames · sometimes internals",
     counters: [{ key: "primer", unit: "cabinet", units: "cabinets", weight: 1 / 3 }] },
@@ -7745,8 +7754,8 @@ const SPRAY_SECTIONS = [
   // taps made on 2026-12-17, before batches took over, keep counting.
   { key: "lacquer", name: "Lacquer", sub: "Drawers & spice racks · sometimes cabinets",
     counters: [
-      { key: "lq_drawer", unit: "drawer", units: "drawers", weight: LACQUER_PER_DAY.cabinets / LACQUER_PER_DAY.drawers, hidden: true },
-      { key: "lq_spice", unit: "spice rack", units: "spice racks", weight: LACQUER_PER_DAY.cabinets / LACQUER_PER_DAY.spiceRacks, hidden: true },
+      { key: "lq_drawer", unit: "drawer", units: "drawers", weight: lacquerWeight(LACQUER_MINUTES.drawer), hidden: true },
+      { key: "lq_spice", unit: "spice rack", units: "spice racks", weight: lacquerWeight(LACQUER_MINUTES.spiceRack), hidden: true },
       { key: "lq_cab", unit: "cabinet", units: "cabinets", weight: 1 },
     ] },
   { key: "rubio_df", name: "Rubio · doors & frames", sub: "Oiled doors and frames",
@@ -7785,14 +7794,18 @@ function fmtCabs(n) {
   const r = Math.round(n * 10) / 10;
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
-// 0.25 -> "¼", 0.75 -> "¾", 1/3 -> "⅓" … falls back to 2 decimals.
+// 0.25 -> "¼", 1/3 -> "⅓" … anything else as a plain decimal (0.4, 1.15).
 function fmtWeight(w) {
   const nice = { "1/2": "½", "1/3": "⅓", "2/3": "⅔", "1/4": "¼", "3/4": "¾", "1/5": "⅕", "1/6": "⅙", "1/8": "⅛" };
   for (let d = 1; d <= 12; d++) {
     const n = Math.round(w * d);
-    if (n > 0 && Math.abs(n / d - w) < 1e-9) return d === 1 ? String(n) : (nice[n + "/" + d] || n + "/" + d);
+    if (n > 0 && Math.abs(n / d - w) < 1e-9) {
+      if (d === 1) return String(n);
+      if (nice[n + "/" + d]) return nice[n + "/" + d];
+      break;
+    }
   }
-  return w.toFixed(2);
+  return String(Math.round(w * 100) / 100);
 }
 
 // Mounts the ported board logic against real DOM nodes inside `root`,
@@ -8672,7 +8685,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         ${sec.key === "lacquer" ? lacquerBatchesHtml() : ""}
       </div>`;
     }).join("");
-    $("sp-rates").textContent = `Lacquer rates used: about ${LACQUER_PER_DAY.cabinets} cabinets, ${LACQUER_PER_DAY.drawers} drawers or ${LACQUER_PER_DAY.spiceRacks} spice racks in a full day, so a drawer counts as ${w("lq_drawer")} of a cabinet and a spice rack as ${w("lq_spice")}. Tell the office if these are off.`;
+    $("sp-rates").textContent = `Lacquer: a drawer takes about ${LACQUER_MINUTES.drawer} minutes hands-on for both coats (spray, sand, spray) against about ${Math.round(SPRAY_MINUTES_PER_CABINET)} minutes for a cabinet, so it counts as ${w("lq_drawer")} of a cabinet. A spice rack counts as ${w("lq_spice")} (taken as 3 drawers' work until confirmed). Tell the office if these are off.`;
   }
 
   function setTab(tab) {
