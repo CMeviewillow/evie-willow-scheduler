@@ -7749,13 +7749,13 @@ const SPRAY_SECTIONS = [
     counters: [{ key: "mid", unit: "cabinet", units: "cabinets", weight: 1 / 3 }] },
   { key: "top", name: "Top coat", sub: "Doors & frames · sometimes internals",
     counters: [{ key: "top", unit: "cabinet", units: "cabinets", weight: 1 / 3 }] },
-  // Drawers and spice racks are lacquered as Harry's batches (Drawers tab),
-  // not tapped one by one: their counters are hidden and only still read so
-  // taps made on 2026-12-17, before batches took over, keep counting.
+  // Drawers and spice racks: the sprayshop taps each one for the job they
+  // picked, up to the totals Harry entered for that job (`batch`
+  // names which kind of Harry's batch the counter draws down).
   { key: "lacquer", name: "Lacquer", sub: "Drawers & spice racks · sometimes cabinets",
     counters: [
-      { key: "lq_drawer", unit: "drawer", units: "drawers", weight: lacquerWeight(LACQUER_MINUTES.drawer), hidden: true },
-      { key: "lq_spice", unit: "spice rack", units: "spice racks", weight: lacquerWeight(LACQUER_MINUTES.spiceRack), hidden: true },
+      { key: "lq_drawer", unit: "drawer", units: "drawers", weight: lacquerWeight(LACQUER_MINUTES.drawer), batch: "drawers" },
+      { key: "lq_spice", unit: "spice rack", units: "spice racks", weight: lacquerWeight(LACQUER_MINUTES.spiceRack), batch: "spice" },
       { key: "lq_cab", unit: "cabinet", units: "cabinets", weight: 1 },
     ] },
   { key: "rubio_df", name: "Rubio · doors & frames", sub: "Oiled doors and frames",
@@ -7766,17 +7766,31 @@ const SPRAY_SECTIONS = [
 const SPRAY_COUNTERS = SPRAY_SECTIONS.flatMap(s => s.counters.map(c => ({ ...c, section: s.key })));
 const SPRAY_COUNTER_KEYS = SPRAY_COUNTERS.map(c => c.key);
 
-// Harry's batches on the Drawers tab: drawer boxes or spice racks. Once a
-// batch is boxed off the sprayshop marks the whole batch lacquered, and it
-// counts toward Spray at the same rate as the matching lacquer counter.
-// Batches saved before `kind` existed are drawer boxes.
+// Harry's batches on the Drawers tab: drawer boxes or spice racks for a job
+// he picks (one entry per job: { drawers, spice }). As soon as it's entered
+// its job shows on the Sprayshop's Lacquer card, where drawers and spice racks are tapped off one at a time.
+// Batches saved before `kind` existed are drawer boxes; before `jobId`
+// existed they only had a typed label, which then stands in for the job.
+// `lacqueredOn` is from the brief whole-batch "Lacquered" button (17 Dec
+// 2026): such a batch counts as fully lacquered, on that day.
 const BATCH_KINDS = {
   drawers: { unit: "drawer box", units: "drawer boxes", counter: "lq_drawer" },
   spice:   { unit: "spice rack", units: "spice racks",  counter: "lq_spice" },
 };
 const batchKind = (b) => (b && b.kind === "spice" ? "spice" : "drawers");
+const batchJobKey = (b) => b.jobId || ("label:" + (b.label || "").trim().toLowerCase());
 const batchWeight = (b) => SPRAY_COUNTERS.find(c => c.key === BATCH_KINDS[batchKind(b)].counter).weight;
-const batchCountText = (b) => b.count + " " + (b.count === 1 ? BATCH_KINDS[batchKind(b)].unit : BATCH_KINDS[batchKind(b)].units);
+// How many drawer boxes / spice racks an entry holds. Harry now enters one
+// entry per job with both totals ({ drawers, spice }); entries from before
+// that hold a single `count` of one `kind`.
+const entryCounts = (b) => (b.drawers != null || b.spice != null)
+  ? { drawers: b.drawers || 0, spice: b.spice || 0 }
+  : { drawers: batchKind(b) === "drawers" ? (b.count || 0) : 0, spice: batchKind(b) === "spice" ? (b.count || 0) : 0 };
+const batchCountText = (b) => {
+  const c = entryCounts(b);
+  return Object.keys(BATCH_KINDS).filter(k => c[k])
+    .map(k => c[k] + " " + (c[k] === 1 ? BATCH_KINDS[k].unit : BATCH_KINDS[k].units)).join(", ") || "nothing";
+};
 
 // Units tapped for one counter — one job's, or all jobs' when jobId is omitted.
 function sprayUnits(counts, counterKey, jobId) {
@@ -7960,8 +7974,19 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         return { payload: { counts: sprayCounts, picks: sprayPicks }, savedBase: cloneJSON(sprayCounts, {}), serverBase: cloneJSON(f.counts, {}) };
       },
     },
+    // Running total (all days) of drawers / spice racks lacquered per job,
+    // so the Lacquer card knows what's left of Harry's batches. Additive,
+    // like the tap counters. Not per-day: it never resets at midnight.
+    lacquer: {
+      key: () => lacquerKey,
+      setBase: (b) => { lacquerBaseline = b; },
+      merge(fresh) {
+        lacquerDone = mergeStageCounts(lacquerBaseline, lacquerDone, fresh || {}, Object.keys(BATCH_KINDS));
+        return { payload: lacquerDone, savedBase: cloneJSON(lacquerDone, {}), serverBase: cloneJSON(fresh, {}) };
+      },
+    },
   };
-  const syncSig = () => JSON.stringify([today, weekToDate, offPlan, notes, weeklyTargets, weeklyRemoved, weeklyExtra, weeklyFrozen, drawerBatches, sprayCounts, sprayPicks]);
+  const syncSig = () => JSON.stringify([today, weekToDate, offPlan, notes, weeklyTargets, weeklyRemoved, weeklyExtra, weeklyFrozen, drawerBatches, sprayCounts, sprayPicks, lacquerDone]);
 
   // Runs inside exclusive(). Returns the names that failed (read or write).
   async function syncKeys(names, save) {
@@ -8005,7 +8030,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // Re-read everything from the server and fold it into local state
   // (keeping any unsaved local edits on top). Safe to call at any time.
   function pullNow() {
-    return exclusive(() => syncKeys(["day", "wtd", "plan", "drawers", "spray"], false));
+    return exclusive(() => syncKeys(["day", "wtd", "plan", "drawers", "spray", "lacquer"], false));
   }
   function schedulePull(ms) {
     clearTimeout(pullTimer);
@@ -8030,6 +8055,8 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   const drawersKey = "floor2:drawers";
   // Sprayshop tab: { counts: { counterKey: { jobId: n } }, picks: [{ section, jobId }] }
   const sprayKeyFor = (d) => "floor2:spray:" + iso(d);
+  // { drawers: { jobKey: n }, spice: { jobKey: n } } — see SYNC.lacquer
+  const lacquerKey = "floor2:lacquer";
   function mondayOf(d) {
     const m = new Date(d.getTime());
     const dow = m.getDay();
@@ -8060,6 +8087,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // Sprayshop: today's coat taps, jobs picked into a section with "+ another
   // job", and yesterday's taps (for the recap).
   let sprayCounts = {}, sprayPicks = [], sprayBaseline = {}, ySpray = {};
+  let lacquerDone = {}, lacquerBaseline = {};
   let weekPlanBaseline = { targets: {}, removed: {}, extra: {}, frozen: false };
   // The day this board's state belongs to. Saves are keyed off THIS, not
   // the wall clock, so a tap just after midnight (before rollover has run)
@@ -8235,7 +8263,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
 
   function renderStages() {
     const now = new Date(), f = fractionOfDayElapsed(now);
-    const waitingOf = (kind) => drawerBatches.filter(b => !b.done && batchKind(b) === kind).reduce((a, b) => a + b.count, 0);
+    const waitingOf = (kind) => drawerBatches.filter(b => !b.done).reduce((a, b) => a + entryCounts(b)[kind], 0);
     const drawersWaiting = waitingOf("drawers"), spiceWaiting = waitingOf("spice");
     const waitingText = [
       drawersWaiting ? drawersWaiting + " " + (drawersWaiting === 1 ? "drawer box" : "drawer boxes") : "",
@@ -8262,7 +8290,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
       const chipJobs = !isSpray ? jobs : jobs.concat(
         [...new Set(SPRAY_COUNTER_KEYS.flatMap(k => Object.keys(sprayCounts[k] || {})))]
           .filter(id => jobs.every(j => j.jobId !== id) && sprayEquivalent(sprayCounts, id) > 0)
-          .map(id => jobById(id) || { jobId: id, jobName: "(job no longer on the schedule)", batch: "", colour: null }))
+          .map(id => lacquerJob(id)))
         // Harry's batches aren't tied to a job, so they get one chip of their own.
         .concat(batchEquivalent(currentDay) > 0 ? [{ batchesChip: true, n: batchEquivalent(currentDay) }] : []);
       const chips = chipJobs.map(j => {
@@ -8488,13 +8516,20 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   }
 
   function renderDrawers() {
+    // Harry's job picker: every job on the schedule. Rebuilt each render (job
+    // names follow the main schedule) but keeps whatever he'd picked.
+    const pick = $("batch-job"), was = pick.value;
+    const jobs = planRef.current.allJobs || [];
+    pick.innerHTML = `<option value="">Pick a job…</option>` +
+      jobs.map(j => `<option value="${j.jobId}">${escapeHtml(j.jobName)}</option>`).join("");
+    if (jobs.some(j => j.jobId === was)) pick.value = was;
     const sorted = [...drawerBatches].sort((a, b) => (a.done === b.done ? 0 : a.done ? 1 : -1));
     $("drawer-list").innerHTML = sorted.length
       ? sorted.map(b => `
         <div class="batch-item ${b.done ? "done" : ""}">
           <div>
-            <div class="batch-label">${escapeHtml(b.label)}</div>
-            <div class="batch-count">${batchCountText(b)}${b.lacqueredOn ? " · lacquered" + (b.lacqueredOn === currentDay ? " today" : "") : ""}</div>
+            <div class="batch-label">${escapeHtml(lacquerJob(batchJobKey(b)).jobName)}</div>
+            <div class="batch-count">${batchCountText(b)}</div>
           </div>
           <div class="batch-toggle">
             <button class="no" data-batch="${b.id}" data-done="0" aria-pressed="${!b.done}">No</button>
@@ -8504,47 +8539,55 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
       : `<div class="batch-empty">No batches logged yet.</div>`;
   }
 
+  // One entry per job: the project's drawer and spice-rack totals. Entering
+  // a job that's already listed changes its totals rather than adding a
+  // second line.
   function addDrawerBatch() {
-    const labelInput = $("batch-label"), countInput = $("batch-count");
-    const label = (labelInput.value || "").trim();
-    const count = parseInt(countInput.value, 10);
-    const kind = $("batch-kind").value === "spice" ? "spice" : "drawers";
-    if (!label || !count || count <= 0) return;
-    drawerBatches = [...drawerBatches, { id: Date.now() + "-" + Math.random().toString(36).slice(2), label, count, kind, done: false, lacqueredOn: null }];
-    labelInput.value = ""; countInput.value = "";
-    renderDrawers();
-    renderStages();
+    const job = jobById($("batch-job").value);
+    const num = (id) => { const n = parseInt($(id).value, 10); return isNaN(n) || n < 0 ? 0 : n; };
+    const drawers = num("batch-drawers"), spice = num("batch-spice");
+    if (!job || (!drawers && !spice)) return;
+    const existing = drawerBatches.find(b => b.jobId === job.jobId && (b.drawers != null || b.spice != null));
+    drawerBatches = existing
+      ? drawerBatches.map(b => (b === existing ? { ...b, label: job.jobName, drawers, spice } : b))
+      : [...drawerBatches, { id: Date.now() + "-" + Math.random().toString(36).slice(2),
+          jobId: job.jobId, label: job.jobName, drawers, spice, done: false }];
+    $("batch-job").value = ""; $("batch-drawers").value = ""; $("batch-spice").value = "";
+    renderAll();
     markDirty("drawers");
   }
 
   function setDrawerBatchDone(id, done) {
-    // Un-boxing a batch lacquered today takes it back off today's Spray
-    // count too; one lacquered on an earlier day keeps that record.
-    drawerBatches = drawerBatches.map(b => (b.id !== id ? b
-      : { ...b, done, lacqueredOn: (!done && b.lacqueredOn === currentDay) ? null : (b.lacqueredOn || null) }));
+    drawerBatches = drawerBatches.map(b => (b.id !== id ? b : { ...b, done }));
     renderAll();
     markDirty("drawers");
   }
 
-  // Sprayshop: mark a whole boxed-off batch lacquered (today), or undo it.
-  function setBatchLacquered(id, on) {
-    drawerBatches = drawerBatches.map(b => {
-      if (b.id !== id) return b;
-      if (on && b.done && !b.lacqueredOn) return { ...b, lacqueredOn: currentDay };
-      if (!on && b.lacqueredOn === currentDay) return { ...b, lacqueredOn: null };
-      return b;
-    });
-    renderAll();
-    markDirty("drawers");
-  }
+  // Batches marked whole with the brief "Lacquered" button (see BATCH_KINDS).
   const batchesLacqueredOn = (dayISO) => drawerBatches.filter(b => b.lacqueredOn === dayISO);
   const batchEquivalent = (dayISO) => batchesLacqueredOn(dayISO).reduce((a, b) => a + b.count * batchWeight(b), 0);
-  // Drawers or spice racks lacquered today: the batches, plus any taps on
-  // the old per-drawer counters from before batches took over.
+  // Drawers or spice racks lacquered today, all jobs: taps, plus any batch
+  // marked whole today.
   function lacquerUnits(counterKey) {
     return sprayUnits(sprayCounts, counterKey) + batchesLacqueredOn(currentDay)
       .filter(b => BATCH_KINDS[batchKind(b)].counter === counterKey)
       .reduce((a, b) => a + b.count, 0);
+  }
+  // One job's lacquer progress for a kind: the total Harry entered, and how
+  // many are done so far (taps on any day, plus batches marked whole).
+  function lacquerProgress(jobKey, kind) {
+    const mine = drawerBatches.filter(b => batchJobKey(b) === jobKey);
+    const total = mine.reduce((a, b) => a + entryCounts(b)[kind], 0);
+    const done = ((lacquerDone[kind] || {})[jobKey] || 0) + mine.filter(b => b.lacqueredOn).reduce((a, b) => a + entryCounts(b)[kind], 0);
+    return { total, done, left: Math.max(0, total - done) };
+  }
+  // Job-like record for a batch's job key: the live job, or (for batches
+  // logged before Harry picked jobs) the typed label.
+  function lacquerJob(jobKey) {
+    const live = jobById(jobKey);
+    if (live) return live;
+    const b = drawerBatches.find(x => batchJobKey(x) === jobKey);
+    return { jobId: jobKey, jobName: (b && b.label) || "(job no longer on the schedule)", batch: "", colour: null };
   }
 
   // ---- Sprayshop tab ----------------------------------------------------
@@ -8555,13 +8598,20 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // Jobs shown in a section: today's Spray jobs, plus any picked into this
   // section with "+ another job", plus any already tapped here today (a job
   // primed yesterday can be top-coated today without being on today's plan).
+  // Lacquer also lists every job Harry has entered drawers or spice racks
+  // for that still has some to do — first, as that's mostly what lacquer is.
   function sprayJobs(sec) {
     const out = [];
     const add = (j) => { if (j && !out.some(o => o.jobId === j.jobId)) out.push(j); };
+    if (sec.key === "lacquer") {
+      [...new Set(drawerBatches.map(batchJobKey))]
+        .filter(k => Object.keys(BATCH_KINDS).some(kind => lacquerProgress(k, kind).left > 0))
+        .forEach(k => add(lacquerJob(k)));
+    }
     jobsAt("spray").forEach(add);
     sprayPicks.filter(p => p.section === sec.key).forEach(p => add(jobById(p.jobId)));
     sec.counters.forEach(c => Object.keys(sprayCounts[c.key] || {}).forEach(id => {
-      if (sprayCounts[c.key][id] > 0) add(jobById(id) || { jobId: id, jobName: "(job no longer on the schedule)", batch: "", colour: null });
+      if (sprayCounts[c.key][id] > 0) add(lacquerJob(id));
     }));
     return out;
   }
@@ -8579,10 +8629,19 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   }
   function sprayBump(counterKey, secKey, delta) {
     const jobId = selected[spSel(secKey)];
-    if (!jobId || SPRAY_COUNTER_KEYS.indexOf(counterKey) === -1) return;
+    const counter = SPRAY_COUNTERS.find(c => c.key === counterKey);
+    if (!jobId || !counter) return;
     const before = sprayUnits(sprayCounts, counterKey, jobId);
     const after = Math.max(0, before + delta);
     if (after === before) return;
+    // Drawers / spice racks draw down the totals Harry entered for the job:
+    // no more than he logged, and the running total moves with today's taps.
+    if (counter.batch) {
+      if (delta > 0 && lacquerProgress(jobId, counter.batch).left <= 0) return;
+      const m = lacquerDone[counter.batch] || {};
+      lacquerDone = { ...lacquerDone, [counter.batch]: { ...m, [jobId]: Math.max(0, (m[jobId] || 0) + (after - before)) } };
+      markDirty("lacquer");
+    }
     sprayCounts = { ...sprayCounts, [counterKey]: { ...(sprayCounts[counterKey] || {}), [jobId]: after } };
     renderAll();
     markDirty("spray");
@@ -8598,27 +8657,12 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     }).filter(Boolean).join(" · ");
   }
 
-  // Lacquer card: Harry's boxed-off batches waiting for lacquer (one tap
-  // marks the whole batch), and the ones lacquered today (with undo).
-  function lacquerBatchesHtml() {
-    const waiting = drawerBatches.filter(b => b.done && !b.lacqueredOn);
-    const doneToday = batchesLacqueredOn(currentDay);
-    const item = (b, isDone) => `
-      <div class="batch-item ${isDone ? "done" : ""}">
-        <div>
-          <div class="batch-label">${escapeHtml(b.label)}</div>
-          <div class="batch-count">${batchCountText(b)} · ${fmtCabs(b.count * batchWeight(b))} cabinet${b.count * batchWeight(b) === 1 ? "" : "s"}</div>
-        </div>
-        <div class="batch-toggle">
-          ${isDone
-            ? `<button data-lq-batch="${b.id}" data-lq-on="0" aria-label="Undo lacquered for ${escapeHtml(b.label)}">Undo</button>`
-            : `<button class="yes" data-lq-batch="${b.id}" data-lq-on="1" aria-label="Mark ${escapeHtml(b.label)} lacquered">Lacquered</button>`}
-        </div>
-      </div>`;
-    return `
-      <div class="wp-stage-name" style="margin-top:14px">Harry's batches · boxed off, waiting for lacquer</div>
-      ${waiting.length ? waiting.map(b => item(b, false)).join("") : `<div class="batch-empty">Nothing waiting. Batches show here once they're boxed off on the Drawers tab.</div>`}
-      ${doneToday.length ? `<div class="wp-stage-name" style="margin-top:10px">Lacquered today</div>${doneToday.map(b => item(b, true)).join("")}` : ""}`;
+  // "12 drawers, 2 spice racks left" for a job on the Lacquer card.
+  function lacquerLeftText(jobKey) {
+    return SPRAY_COUNTERS.filter(c => c.batch).map(c => {
+      const left = lacquerProgress(jobKey, c.batch).left;
+      return left ? left + " " + (left === 1 ? c.unit : c.units) : "";
+    }).filter(Boolean).join(", ");
   }
 
   function renderSprayshop(fromSync) {
@@ -8651,17 +8695,33 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
       const sel = selected[key];
       const chips = jobs.map(j => {
         const n = sec.counters.reduce((a, c) => a + sprayUnits(sprayCounts, c.key, j.jobId), 0);
+        const left = sec.key === "lacquer" ? lacquerLeftText(j.jobId) : "";
         return `<button class="chip" data-stage="${key}" data-job="${j.jobId}" aria-pressed="${sel === j.jobId}"
           aria-label="Select ${escapeHtml(j.jobName)} for ${escapeHtml(sec.name)}">
           <span class="swatch" style="background:${(j.colour && j.colour.hex) || "#c9a961"}"></span>
           ${j.batch ? j.batch + " · " : ""}${escapeHtml(j.jobName)}
+          ${left ? `<span style="color:var(--ink3)">· ${left} left</span>` : ""}
           ${n ? `<span class="chip-n">${n}</span>` : ""}
         </button>`;
       }).join("");
       const addOptions = availableJobsForSpray(sec);
-      const rows = sec.counters.filter(c => !c.hidden).map(c => {
+      const rows = sec.counters.map(c => {
         const mine = sel ? sprayUnits(sprayCounts, c.key, sel) : 0;
         const all = sprayUnits(sprayCounts, c.key);
+        // Drawers / spice racks: this job's taps today, and how far through
+        // the totals Harry entered it is. +1 stops when there are none left.
+        if (c.batch) {
+          const p = sel ? lacquerProgress(sel, c.batch) : { total: 0, done: 0, left: 0 };
+          const label = !sel ? `<b>0</b> ${c.units}`
+            : (p.total || mine) ? `<b>${mine}</b> ${mine === 1 ? c.unit : c.units} today <span style="color:var(--ink3)">· ${p.done} of ${p.total} done</span>`
+            : `<span style="color:var(--ink3)">No ${c.units} entered for this job</span>`;
+          return `
+        <div class="sp-row">
+          <div class="sp-row-label">${label}</div>
+          <button class="plus" data-sp="${c.key}" data-sec="${sec.key}" data-d="1" ${sel && p.left > 0 ? "" : "disabled"} aria-label="Add one ${c.unit} to ${escapeHtml(sec.name)}">+1</button>
+          <button class="minus" data-sp="${c.key}" data-sec="${sec.key}" data-d="-1" ${sel && mine > 0 ? "" : "disabled"} aria-label="Remove one ${c.unit} from ${escapeHtml(sec.name)}">−</button>
+        </div>`;
+        }
         return `
         <div class="sp-row">
           <div class="sp-row-label"><b>${all}</b> ${all === 1 ? c.unit : c.units}${sel && mine !== all ? ` <span style="color:var(--ink3)">(${mine} this job)</span>` : ""}</div>
@@ -8682,7 +8742,6 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         </div>
         ${sel ? "" : `<div class="behind-pill">No spray jobs today — pick one with “+ another job”</div>`}
         ${rows}
-        ${sec.key === "lacquer" ? lacquerBatchesHtml() : ""}
       </div>`;
     }).join("");
     $("sp-rates").textContent = `Lacquer: a drawer takes about ${LACQUER_MINUTES.drawer} minutes hands-on for both coats (spray, sand, spray) against about ${Math.round(SPRAY_MINUTES_PER_CABINET)} minutes for a cabinet, so it counts as ${w("lq_drawer")} of a cabinet. A spice rack takes about ${LACQUER_MINUTES.spiceRack} minutes, so it counts as ${w("lq_spice")}. Tell the office if these are off.`;
@@ -8743,13 +8802,12 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     if (b.dataset.addbatch) { addDrawerBatch(); return; }
     if (b.dataset.batch) { setDrawerBatchDone(b.dataset.batch, b.dataset.done === "1"); return; }
     if (b.dataset.sp) { sprayBump(b.dataset.sp, b.dataset.sec, parseInt(b.dataset.d, 10)); return; }
-    if (b.dataset.lqBatch) { setBatchLacquered(b.dataset.lqBatch, b.dataset.lqOn === "1"); return; }
     if (b.dataset.k) { bump(b.dataset.k, parseInt(b.dataset.d, 10)); }
   };
   root.addEventListener("click", onClick);
   const onKeydown = (e) => {
     if (e.key === "Enter" && e.target && e.target.id === "note-input") addNote();
-    if (e.key === "Enter" && e.target && (e.target.id === "batch-label" || e.target.id === "batch-count")) addDrawerBatch();
+    if (e.key === "Enter" && e.target && (e.target.id === "batch-drawers" || e.target.id === "batch-spice")) addDrawerBatch();
   };
   root.addEventListener("keydown", onKeydown);
   // "change" (fires on blur/Enter), not "input" — a weekly target shouldn't
@@ -8990,18 +9048,18 @@ function FloorBoard({ scheduled, dayLayout }) {
           <div className="wp-grid" id="weekplan" />
         </div>
         <div id="panel-drawers" style={{ display: "none" }}>
-          <h2 className="sec">Drawer and spice-rack batches · mark complete once boxed off</h2>
+          <h2 className="sec">Drawers and spice racks per job · mark complete once boxed off</h2>
           <div className="batches-wrap">
             <div className="batch-row">
-              <input id="batch-label" type="text" placeholder="Job or batch description..." maxLength={80} />
-              <input id="batch-count" type="number" min="1" placeholder="How many" />
-              <select id="batch-kind" aria-label="Drawer boxes or spice racks" defaultValue="drawers"
-                style={{ border: "1px solid var(--rule)", borderRadius: 4, padding: "9px 10px", fontSize: 13, background: "#fff", color: "var(--ink)", fontFamily: "Inter,sans-serif" }}>
-                <option value="drawers">Drawer boxes</option>
-                <option value="spice">Spice racks</option>
+              <select id="batch-job" aria-label="Job" defaultValue=""
+                style={{ flex: 1, border: "1px solid var(--rule)", borderRadius: 4, padding: "9px 10px", fontSize: 13, background: "#fff", color: "var(--ink)", fontFamily: "Inter,sans-serif" }}>
+                <option value="">Pick a job…</option>
               </select>
-              <button data-addbatch="1">Add batch</button>
+              <input id="batch-drawers" type="number" min="0" inputMode="numeric" placeholder="Drawers" aria-label="Drawers in this job" />
+              <input id="batch-spice" type="number" min="0" inputMode="numeric" placeholder="Spice racks" aria-label="Spice racks in this job" style={{ width: 104 }} />
+              <button data-addbatch="1">Save</button>
             </div>
+            <div className="wp-notice" style={{ margin: "-6px 0 12px" }}>Pick a job and enter how many drawers and spice racks it has. The sprayshop sees it straight away and ticks them off as they're lacquered. Saving a job that's already listed changes its numbers.</div>
             <div id="drawer-list" />
           </div>
         </div>
