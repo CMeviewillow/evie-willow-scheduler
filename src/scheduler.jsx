@@ -8081,6 +8081,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
 
   let today = {}, yesterday = {}, weekToDate = {}, offPlan = [], notes = [], extraJobs = {}, selected = {};
   let drawerBatches = [], activeTab = "today";
+  let showOldBatches = false;            // Drawers tab: "Show older" toggle (this screen only)
   // Baselines: the server's copy of each record as of our last sync — the
   // "base" side of the 3-way merges in the sync core above.
   let dayBaseline = {}, weekToDateBaseline = {}, drawerBaseline = [];
@@ -8263,7 +8264,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
 
   function renderStages() {
     const now = new Date(), f = fractionOfDayElapsed(now);
-    const waitingOf = (kind) => drawerBatches.filter(b => !b.done).reduce((a, b) => a + entryCounts(b)[kind], 0);
+    const waitingOf = (kind) => drawerBatches.filter(b => !b.done && isCurrentEntry(b)).reduce((a, b) => a + entryCounts(b)[kind], 0);
     const drawersWaiting = waitingOf("drawers"), spiceWaiting = waitingOf("spice");
     const waitingText = [
       drawersWaiting ? drawersWaiting + " " + (drawersWaiting === 1 ? "drawer box" : "drawer boxes") : "",
@@ -8523,20 +8524,40 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     pick.innerHTML = `<option value="">Pick a job…</option>` +
       jobs.map(j => `<option value="${j.jobId}">${escapeHtml(j.jobName)}</option>`).join("");
     if (jobs.some(j => j.jobId === was)) pick.value = was;
-    const sorted = [...drawerBatches].sort((a, b) => (a.done === b.done ? 0 : a.done ? 1 : -1));
-    $("drawer-list").innerHTML = sorted.length
-      ? sorted.map(b => `
+    const sortDone = (list) => [...list].sort((a, b) => (a.done === b.done ? 0 : a.done ? 1 : -1));
+    const current = sortDone(drawerBatches.filter(isCurrentEntry));
+    const older = drawerBatches.filter(b => !isCurrentEntry(b)).reverse();   // newest first
+    const item = (b) => {
+      const key = batchJobKey(b);
+      const progress = isCurrentEntry(b) ? Object.keys(BATCH_KINDS)
+        .map(k => lacquerProgress(key, k)).filter(p => p.total).map(p => p.done + " of " + p.total).join(", ") : "";
+      return `
         <div class="batch-item ${b.done ? "done" : ""}">
           <div>
-            <div class="batch-label">${escapeHtml(lacquerJob(batchJobKey(b)).jobName)}</div>
-            <div class="batch-count">${batchCountText(b)}</div>
+            <div class="batch-label">${escapeHtml(lacquerJob(key).jobName)}</div>
+            <div class="batch-count">${batchCountText(b)}${progress ? " · lacquered " + progress : ""}</div>
           </div>
           <div class="batch-toggle">
             <button class="no" data-batch="${b.id}" data-done="0" aria-pressed="${!b.done}">No</button>
             <button class="yes" data-batch="${b.id}" data-done="1" aria-pressed="${b.done}">Yes</button>
           </div>
-        </div>`).join("")
-      : `<div class="batch-empty">No batches logged yet.</div>`;
+        </div>`;
+    };
+    $("drawer-list").innerHTML =
+      (current.length ? current.map(item).join("") : `<div class="batch-empty">No jobs waiting. Pick a job above to add one.</div>`) +
+      (older.length ? `
+        <button class="wp-add" data-oldbatches="1" style="margin-top:6px">${showOldBatches ? "Hide" : "Show"} older and finished (${older.length})</button>
+        ${showOldBatches ? `<div style="opacity:.75;margin-top:8px">${older.map(item).join("")}</div>` : ""}` : "");
+  }
+
+  // Shown on the Drawers list, the Lacquer card and the Bench prep note:
+  // entries Harry made by picking a job that still have drawers or spice
+  // racks to lacquer. Batches typed in before the job picker (no jobId) are
+  // past projects, and a job with everything lacquered is finished; both
+  // sit under "Show older and finished".
+  function isCurrentEntry(b) {
+    if (!b.jobId) return false;
+    return Object.keys(BATCH_KINDS).some(k => lacquerProgress(batchJobKey(b), k).left > 0);
   }
 
   // One entry per job: the project's drawer and spice-rack totals. Entering
@@ -8604,7 +8625,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     const out = [];
     const add = (j) => { if (j && !out.some(o => o.jobId === j.jobId)) out.push(j); };
     if (sec.key === "lacquer") {
-      [...new Set(drawerBatches.map(batchJobKey))]
+      [...new Set(drawerBatches.filter(isCurrentEntry).map(batchJobKey))]
         .filter(k => Object.keys(BATCH_KINDS).some(kind => lacquerProgress(k, kind).left > 0))
         .forEach(k => add(lacquerJob(k)));
     }
@@ -8800,6 +8821,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     if (b.dataset.wpReset) { resetWeekPlan(); return; }
     if (b.dataset.addnote) { addNote(); return; }
     if (b.dataset.addbatch) { addDrawerBatch(); return; }
+    if (b.dataset.oldbatches) { showOldBatches = !showOldBatches; renderDrawers(); return; }
     if (b.dataset.batch) { setDrawerBatchDone(b.dataset.batch, b.dataset.done === "1"); return; }
     if (b.dataset.sp) { sprayBump(b.dataset.sp, b.dataset.sec, parseInt(b.dataset.d, 10)); return; }
     if (b.dataset.k) { bump(b.dataset.k, parseInt(b.dataset.d, 10)); }
