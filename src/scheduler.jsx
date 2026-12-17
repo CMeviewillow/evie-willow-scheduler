@@ -7735,10 +7735,10 @@ const SPRAY_MINUTES_PER_CABINET = FULL_DAY_HOURS * 60 / CABINET_TYPES.painted_sh
 // Hands-on lacquer minutes per item, both coats (lacquer has a pot life, so
 // both coats are always the same day; the hour's drying between coats isn't
 // counted, as the sprayshop works on other things meanwhile).
-//   drawer: 6 min spray (5 in 30 min) + 10 min sanding + 6 min spray = 22,
-//           from the sprayshop, 2026-12-17.
-//   spice rack: NOT yet confirmed — assumed 3 drawers' worth.
-const LACQUER_MINUTES = { drawer: 6 + 10 + 6, spiceRack: 3 * (6 + 10 + 6) };
+//   drawer:     6 min spray (5 in 30 min) + 10 min sanding + 6 min spray = 22
+//   spice rack: 6 min spray (5-7) + 15 min sanding + 6 min spray (5-7) = 27
+// Both from the sprayshop, 2026-12-17.
+const LACQUER_MINUTES = { drawer: 6 + 10 + 6, spiceRack: 6 + 15 + 6 };
 // Rounded to the nearest 0.05 of a cabinet so the floor sees round numbers
 // (a drawer = 0.4: one kitchen's ~18 drawers ≈ 7 cabinets).
 const lacquerWeight = (minutes) => Math.round(minutes / SPRAY_MINUTES_PER_CABINET * 20) / 20;
@@ -8685,7 +8685,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         ${sec.key === "lacquer" ? lacquerBatchesHtml() : ""}
       </div>`;
     }).join("");
-    $("sp-rates").textContent = `Lacquer: a drawer takes about ${LACQUER_MINUTES.drawer} minutes hands-on for both coats (spray, sand, spray) against about ${Math.round(SPRAY_MINUTES_PER_CABINET)} minutes for a cabinet, so it counts as ${w("lq_drawer")} of a cabinet. A spice rack counts as ${w("lq_spice")} (taken as 3 drawers' work until confirmed). Tell the office if these are off.`;
+    $("sp-rates").textContent = `Lacquer: a drawer takes about ${LACQUER_MINUTES.drawer} minutes hands-on for both coats (spray, sand, spray) against about ${Math.round(SPRAY_MINUTES_PER_CABINET)} minutes for a cabinet, so it counts as ${w("lq_drawer")} of a cabinet. A spice rack takes about ${LACQUER_MINUTES.spiceRack} minutes, so it counts as ${w("lq_spice")}. Tell the office if these are off.`;
   }
 
   function setTab(tab) {
