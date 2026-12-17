@@ -7695,6 +7695,21 @@ const FLOOR_BOARD_CSS = `
   .floor-board-root .wp-empty{font-size:12px;color:var(--ink3);font-style:italic;margin-bottom:2px}
   .floor-board-root .batch-toggle button.no[aria-pressed="true"]{background:var(--clay-bg);color:var(--clay);border-color:var(--clay);font-weight:600}
   .floor-board-root .batch-empty{font-size:12px;color:var(--ink3);font-style:italic}
+  .floor-board-root .sp-summary{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:12px 15px;
+    margin:14px 0 14px;display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center}
+  .floor-board-root .sp-total{font-size:30px;font-weight:500;line-height:1}
+  .floor-board-root .sp-total span{font-size:15px;color:var(--ink3);font-weight:400}
+  .floor-board-root .sp-eq{font-size:13px;color:var(--ink2);line-height:1.7}
+  .floor-board-root .sp-eq b{color:var(--ink);font-weight:500}
+  .floor-board-root .sp-sub{font-size:12px;color:var(--ink3);margin-top:2px}
+  .floor-board-root .sp-row{display:flex;align-items:center;gap:10px;margin-top:9px}
+  .floor-board-root .sp-row-label{flex:1;font-size:14px;color:var(--ink2)}
+  .floor-board-root .sp-row-label b{font-size:24px;color:var(--ink);font-weight:500;margin-right:4px}
+  .floor-board-root .sp-row .plus{flex:none;width:72px}
+  .floor-board-root .spray-break{font-size:12px;color:var(--ink2);margin-top:6px;line-height:1.5}
+  .floor-board-root .tabjump{width:100%;margin-top:9px;padding:10px 0;min-height:46px;border:1px dashed var(--honey);
+    background:var(--honey-bg);color:var(--ink);font-size:14px}
+  .floor-board-root .sp-rates{margin-top:12px;font-size:12px;color:var(--ink3);max-width:760px;line-height:1.5}
   @media (prefers-reduced-motion:reduce){.floor-board-root *{transition:none!important}}
 `;
 
@@ -7706,6 +7721,64 @@ const FLOOR_STAGES = [
   { key: "pad",   name: "Padding",     colour: "#b9a888" },
   { key: "reasm", name: "Re-assembly", colour: "#9c8aaa" },
 ];
+
+// --- Sprayshop tab -----------------------------------------------------
+// The sprayshop taps each coat as it's finished; the Spray card on "Today"
+// shows the cabinet-equivalent total worked out from those taps:
+//   painted: primer, mid coat and top coat each count 1/3 of a cabinet
+//   Rubio:   doors/frames and internals each count 1/2 of a cabinet
+//   lacquer: a cabinet counts 1; drawers and spice racks count their share
+//            of a day's lacquering (see LACQUER_PER_DAY)
+// LACQUER_PER_DAY: roughly how many of each the sprayshop could lacquer in a
+// full day doing only that. A drawer counts cabinets/drawers of a cabinet.
+// First-guess figures (2026-12-17) until the sprayshop confirms them.
+const LACQUER_PER_DAY = { cabinets: 9, drawers: 36, spiceRacks: 12 };
+const SPRAY_SECTIONS = [
+  { key: "primer", name: "Primer", sub: "Doors & frames · sometimes internals",
+    counters: [{ key: "primer", unit: "cabinet", units: "cabinets", weight: 1 / 3 }] },
+  { key: "mid", name: "Mid coat", sub: "Doors & frames · sometimes internals",
+    counters: [{ key: "mid", unit: "cabinet", units: "cabinets", weight: 1 / 3 }] },
+  { key: "top", name: "Top coat", sub: "Doors & frames · sometimes internals",
+    counters: [{ key: "top", unit: "cabinet", units: "cabinets", weight: 1 / 3 }] },
+  { key: "lacquer", name: "Lacquer", sub: "Drawers & spice racks · sometimes cabinets",
+    counters: [
+      { key: "lq_drawer", unit: "drawer", units: "drawers", weight: LACQUER_PER_DAY.cabinets / LACQUER_PER_DAY.drawers },
+      { key: "lq_spice", unit: "spice rack", units: "spice racks", weight: LACQUER_PER_DAY.cabinets / LACQUER_PER_DAY.spiceRacks },
+      { key: "lq_cab", unit: "cabinet", units: "cabinets", weight: 1 },
+    ] },
+  { key: "rubio_df", name: "Rubio · doors & frames", sub: "Oiled doors and frames",
+    counters: [{ key: "rubio_df", unit: "cabinet", units: "cabinets", weight: 1 / 2 }] },
+  { key: "rubio_int", name: "Rubio · internals", sub: "Oiled cabinet internals",
+    counters: [{ key: "rubio_int", unit: "cabinet", units: "cabinets", weight: 1 / 2 }] },
+];
+const SPRAY_COUNTERS = SPRAY_SECTIONS.flatMap(s => s.counters.map(c => ({ ...c, section: s.key })));
+const SPRAY_COUNTER_KEYS = SPRAY_COUNTERS.map(c => c.key);
+
+// Units tapped for one counter — one job's, or all jobs' when jobId is omitted.
+function sprayUnits(counts, counterKey, jobId) {
+  const m = (counts || {})[counterKey] || {};
+  if (jobId !== undefined) return m[jobId] || 0;
+  return Object.keys(m).reduce((a, k) => a + m[k], 0);
+}
+// Cabinet-equivalent of the sprayshop's taps (the equation above).
+function sprayEquivalent(counts, jobId) {
+  return SPRAY_COUNTERS.reduce((a, c) => a + sprayUnits(counts, c.key, jobId) * c.weight, 0);
+}
+// Cabinet counts can now be fractional (a primed cabinet is 1/3): show one
+// decimal place, and none when it's a whole number.
+function fmtCabs(n) {
+  const r = Math.round(n * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+// 0.25 -> "¼", 0.75 -> "¾", 1/3 -> "⅓" … falls back to 2 decimals.
+function fmtWeight(w) {
+  const nice = { "1/2": "½", "1/3": "⅓", "2/3": "⅔", "1/4": "¼", "3/4": "¾", "1/5": "⅕", "1/6": "⅙", "1/8": "⅛" };
+  for (let d = 1; d <= 12; d++) {
+    const n = Math.round(w * d);
+    if (n > 0 && Math.abs(n / d - w) < 1e-9) return d === 1 ? String(n) : (nice[n + "/" + d] || n + "/" + d);
+  }
+  return w.toFixed(2);
+}
 
 // Mounts the ported board logic against real DOM nodes inside `root`,
 // exactly like embedding a non-React widget — React renders the empty
@@ -7846,8 +7919,21 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         return { payload: drawerBatches, savedBase: cloneJSON(drawerBatches, []), serverBase: cloneJSON(fresh, []) };
       },
     },
+    // Sprayshop coat taps live in their own record (not the day record), so a
+    // screen still running a build from before the Sprayshop tab can't drop
+    // them when it re-saves the day record.
+    spray: {
+      key: () => sprayKeyFor(curDate()),
+      setBase: (b) => { sprayBaseline = b; },
+      merge(fresh) {
+        const f = fresh || {};
+        sprayCounts = mergeStageCounts(sprayBaseline, sprayCounts, f.counts, SPRAY_COUNTER_KEYS);
+        sprayPicks = mergeAppendOnlyList(sprayPicks, f.picks, p => p.section + ":" + p.jobId);
+        return { payload: { counts: sprayCounts, picks: sprayPicks }, savedBase: cloneJSON(sprayCounts, {}), serverBase: cloneJSON(f.counts, {}) };
+      },
+    },
   };
-  const syncSig = () => JSON.stringify([today, weekToDate, offPlan, notes, weeklyTargets, weeklyRemoved, weeklyExtra, weeklyFrozen, drawerBatches]);
+  const syncSig = () => JSON.stringify([today, weekToDate, offPlan, notes, weeklyTargets, weeklyRemoved, weeklyExtra, weeklyFrozen, drawerBatches, sprayCounts, sprayPicks]);
 
   // Runs inside exclusive(). Returns the names that failed (read or write).
   async function syncKeys(names, save) {
@@ -7891,7 +7977,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // Re-read everything from the server and fold it into local state
   // (keeping any unsaved local edits on top). Safe to call at any time.
   function pullNow() {
-    return exclusive(() => syncKeys(["day", "wtd", "plan", "drawers"], false));
+    return exclusive(() => syncKeys(["day", "wtd", "plan", "drawers", "spray"], false));
   }
   function schedulePull(ms) {
     clearTimeout(pullTimer);
@@ -7914,6 +8000,8 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // an un-set job/day just keeps showing the auto number.
   const weekPlanKeyFor = (d) => "floor2:plan:" + iso(mondayOf(d));
   const drawersKey = "floor2:drawers";
+  // Sprayshop tab: { counts: { counterKey: { jobId: n } }, picks: [{ section, jobId }] }
+  const sprayKeyFor = (d) => "floor2:spray:" + iso(d);
   function mondayOf(d) {
     const m = new Date(d.getTime());
     const dow = m.getDay();
@@ -7941,6 +8029,9 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // Baselines: the server's copy of each record as of our last sync — the
   // "base" side of the 3-way merges in the sync core above.
   let dayBaseline = {}, weekToDateBaseline = {}, drawerBaseline = [];
+  // Sprayshop: today's coat taps, jobs picked into a section with "+ another
+  // job", and yesterday's taps (for the recap).
+  let sprayCounts = {}, sprayPicks = [], sprayBaseline = {}, ySpray = {};
   let weekPlanBaseline = { targets: {}, removed: {}, extra: {}, frozen: false };
   // The day this board's state belongs to. Saves are keyed off THIS, not
   // the wall clock, so a tap just after midnight (before rollover has run)
@@ -8037,12 +8128,17 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     const overrides = (weeklyTargets[dISO] || {})[stageKey] || {};
     return base.map(j => (j.jobId in overrides) ? { ...j, planned: overrides[j.jobId] } : j);
   }
+  // Spray is counted on the Sprayshop tab: its number is the cabinet
+  // equivalent of the coat taps, plus any taps made on the old Spray +1
+  // button earlier the same day.
   function countAt(stageKey, jobId) {
-    return (today[stageKey] && today[stageKey][jobId]) || 0;
+    const n = (today[stageKey] && today[stageKey][jobId]) || 0;
+    return stageKey === "spray" ? n + sprayEquivalent(sprayCounts, jobId) : n;
   }
   function totalAt(stageKey) {
     const m = today[stageKey] || {};
-    return Object.keys(m).reduce((a, k) => a + m[k], 0);
+    const n = Object.keys(m).reduce((a, k) => a + m[k], 0);
+    return stageKey === "spray" ? n + sprayEquivalent(sprayCounts) : n;
   }
   function isOffPlan(stageKey, jobId) {
     return offPlan.some(o => o.stage === stageKey && o.jobId === jobId);
@@ -8125,10 +8221,24 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
       // went to a job with no chip.
       if (jobs.length && !jobs.some(j => j.jobId === selected[s.key])) selected[s.key] = jobs[0].jobId;
       if (!jobs.length) delete selected[s.key];
-      const chips = jobs.map(j => {
+      // Spray is counted on the Sprayshop tab, so its card only shows the
+      // total: chips are labels, not buttons, and there's no +1 / −.
+      const isSpray = s.key === "spray";
+      // Also show any job the sprayshop counted coats for that isn't on
+      // today's Spray plan, so every part of the total has a chip.
+      const chipJobs = !isSpray ? jobs : jobs.concat(
+        [...new Set(SPRAY_COUNTER_KEYS.flatMap(k => Object.keys(sprayCounts[k] || {})))]
+          .filter(id => jobs.every(j => j.jobId !== id) && sprayEquivalent(sprayCounts, id) > 0)
+          .map(id => jobById(id) || { jobId: id, jobName: "(job no longer on the schedule)", batch: "", colour: null }));
+      const chips = chipJobs.map(j => {
         const n = countAt(s.key, j.jobId);
         const sel = selected[s.key] === j.jobId;
         const cap = s.key === "pad" ? paddableCount(j) : null;
+        if (isSpray) return `<span class="chip" style="cursor:default">
+          <span class="swatch" style="background:${(j.colour && j.colour.hex) || "#c9a961"}"></span>
+          ${j.batch ? j.batch + " · " : ""}${escapeHtml(j.jobName)}
+          ${n ? `<span class="chip-n">${fmtCabs(n)}</span>` : ""}
+        </span>`;
         return `<button class="chip ${isOffPlan(s.key, j.jobId) ? "offplan" : ""}"
           data-stage="${s.key}" data-job="${j.jobId}" aria-pressed="${sel}"
           aria-label="Select ${j.jobName} at ${s.name}">
@@ -8145,7 +8255,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         </div>
         <div class="chips">
           ${chips}
-          ${(() => {
+          ${isSpray ? "" : (() => {
             const addOptions = availableJobsForStage(s.key);
             return `<select class="chip chip-add" data-add="${s.key}" aria-label="Add another job to ${s.name}" ${addOptions.length ? "" : "disabled"}>
               <option value="">+ another job</option>
@@ -8157,18 +8267,21 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
         ${s.key === "prep" && drawersWaiting > 0 ? `<div class="behind-pill">${drawersWaiting} drawer box${drawersWaiting === 1 ? "" : "es"} waiting</div>` : ""}
         ${hit ? `<div class="done-pill">target met</div>` : ""}
         <div class="count-row">
-          <div class="count">${done}</div>
+          <div class="count">${fmtCabs(done)}</div>
           <div class="of">of ${Math.round(t)}</div>
         </div>
         <div class="bar">
           <div class="bar-fill ${late ? "late" : ""} ${done > t ? "over" : ""}" style="width:${pct}%"></div>
           <div class="pace" style="left:${(f * 100).toFixed(1)}%" title="where you should be by now"></div>
         </div>
+        ${isSpray ? `
+        <div class="spray-break">${sprayBreakdown() || "No coats counted yet today."}</div>
+        <button class="tabjump" data-tab="sprayshop">Count coats on the Sprayshop tab →</button>` : `
         ${selected[s.key] ? "" : `<div class="behind-pill">Nothing booked here — pick a job with “+ another job” to start counting</div>`}
         <div class="btns">
           <button class="plus" data-k="${s.key}" data-d="1" ${selected[s.key] ? "" : "disabled"} aria-label="Add one cabinet at ${s.name}">+1</button>
           <button class="minus" data-k="${s.key}" data-d="-1" ${selected[s.key] ? "" : "disabled"} aria-label="Remove one cabinet at ${s.name}">−</button>
-        </div>
+        </div>`}
       </div>`;
     }).join("");
   }
@@ -8292,15 +8405,16 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   function renderYesterday() {
     $("yesterday").innerHTML = FLOOR_STAGES.map(s => {
       const m = yesterday[s.key];
-      if (!m) return `<div class="yrow"><div>${s.name}</div><div class="ynum"><span class="ytgt">not recorded</span></div></div>`;
-      const a = Object.keys(m).reduce((x, k) => x + m[k], 0);
+      const yCoats = s.key === "spray" && SPRAY_COUNTER_KEYS.some(k => ySpray[k]);
+      if (!m && !yCoats) return `<div class="yrow"><div>${s.name}</div><div class="ynum"><span class="ytgt">not recorded</span></div></div>`;
+      const a = Object.keys(m || {}).reduce((x, k) => x + m[k], 0) + (s.key === "spray" ? sprayEquivalent(ySpray) : 0);
       const t = targetFor(jobsAt(s.key));
       const hit = a >= t;
       return `
       <div class="yrow">
         <div>${s.name}</div>
         <div class="ynum">
-          <span class="yactual">${a}</span>
+          <span class="yactual">${fmtCabs(a)}</span>
           <span class="ytgt">/ ${Math.round(t)}</span>
           <span class="pill ${hit ? "hit" : "miss"}">${hit ? "HIT" : Math.round(t - a) + " SHORT"}</span>
         </div>
@@ -8370,8 +8484,127 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     markDirty("drawers");
   }
 
+  // ---- Sprayshop tab ----------------------------------------------------
+  const spSel = (secKey) => "sp:" + secKey;   // key in `selected` for a section
+  function jobById(jobId) {
+    return (planRef.current.allJobs || []).find(j => j.jobId === jobId) || null;
+  }
+  // Jobs shown in a section: today's Spray jobs, plus any picked into this
+  // section with "+ another job", plus any already tapped here today (a job
+  // primed yesterday can be top-coated today without being on today's plan).
+  function sprayJobs(sec) {
+    const out = [];
+    const add = (j) => { if (j && !out.some(o => o.jobId === j.jobId)) out.push(j); };
+    jobsAt("spray").forEach(add);
+    sprayPicks.filter(p => p.section === sec.key).forEach(p => add(jobById(p.jobId)));
+    sec.counters.forEach(c => Object.keys(sprayCounts[c.key] || {}).forEach(id => {
+      if (sprayCounts[c.key][id] > 0) add(jobById(id) || { jobId: id, jobName: "(job no longer on the schedule)", batch: "", colour: null });
+    }));
+    return out;
+  }
+  function availableJobsForSpray(sec) {
+    const taken = sprayJobs(sec).map(j => j.jobId);
+    return (planRef.current.allJobs || []).filter(j => taken.indexOf(j.jobId) === -1);
+  }
+  function addJobToSpraySection(secKey, jobId) {
+    const sec = SPRAY_SECTIONS.find(s => s.key === secKey);
+    if (!sec || !availableJobsForSpray(sec).some(j => j.jobId === jobId)) return;
+    sprayPicks = [...sprayPicks, { section: secKey, jobId }];
+    selected[spSel(secKey)] = jobId;
+    renderAll();
+    markDirty("spray");
+  }
+  function sprayBump(counterKey, secKey, delta) {
+    const jobId = selected[spSel(secKey)];
+    if (!jobId || SPRAY_COUNTER_KEYS.indexOf(counterKey) === -1) return;
+    const before = sprayUnits(sprayCounts, counterKey, jobId);
+    const after = Math.max(0, before + delta);
+    if (after === before) return;
+    sprayCounts = { ...sprayCounts, [counterKey]: { ...(sprayCounts[counterKey] || {}), [jobId]: after } };
+    renderAll();
+    markDirty("spray");
+  }
+  // One line for the Spray card on "Today": what's been tapped so far.
+  function sprayBreakdown() {
+    return SPRAY_SECTIONS.map(sec => {
+      const parts = sec.counters
+        .map(c => ({ c, n: sprayUnits(sprayCounts, c.key) }))
+        .filter(x => x.n > 0)
+        .map(x => sec.counters.length > 1 ? x.n + " " + (x.n === 1 ? x.c.unit : x.c.units) : String(x.n));
+      return parts.length ? escapeHtml(sec.name) + " " + parts.join(", ") : "";
+    }).filter(Boolean).join(" · ");
+  }
+
+  function renderSprayshop(fromSync) {
+    // Same guard as the week plan: a background sync mustn't rebuild the
+    // cards while someone has a "+ another job" dropdown open.
+    const ae = document.activeElement;
+    if (fromSync && ae && $("panel-sprayshop").contains(ae) && ae.matches("select")) return;
+    const u = (k) => sprayUnits(sprayCounts, k);
+    const part = (keys) => SPRAY_COUNTERS.filter(c => keys.indexOf(c.key) !== -1).reduce((a, c) => a + u(c.key) * c.weight, 0);
+    const w = (k) => fmtWeight(SPRAY_COUNTERS.find(c => c.key === k).weight);
+    const total = totalAt("spray");
+    const legacy = total - sprayEquivalent(sprayCounts);
+    const t = targetFor(jobsAt("spray"));
+    $("sp-summary").innerHTML = `
+      <div>
+        <div class="sp-total">${fmtCabs(total)} <span>of ${Math.round(t)} cabinets</span></div>
+        <div class="sp-sub">sprayed today · this is the Spray number on Today</div>
+      </div>
+      <div class="sp-eq">
+        Painted: (primer <b>${u("primer")}</b> + mid <b>${u("mid")}</b> + top <b>${u("top")}</b>) × ${w("primer")} = <b>${fmtCabs(part(["primer", "mid", "top"]))}</b><br>
+        Rubio: (doors &amp; frames <b>${u("rubio_df")}</b> + internals <b>${u("rubio_int")}</b>) × ${w("rubio_df")} = <b>${fmtCabs(part(["rubio_df", "rubio_int"]))}</b><br>
+        Lacquer: cabinets <b>${u("lq_cab")}</b> + drawers <b>${u("lq_drawer")}</b> × ${w("lq_drawer")} + spice racks <b>${u("lq_spice")}</b> × ${w("lq_spice")} = <b>${fmtCabs(part(["lq_cab", "lq_drawer", "lq_spice"]))}</b>
+        ${legacy > 0 ? `<br>Counted on the old Spray +1 button today: <b>${fmtCabs(legacy)}</b>` : ""}
+      </div>`;
+    $("sprayshop").innerHTML = SPRAY_SECTIONS.map(sec => {
+      const key = spSel(sec.key);
+      const jobs = sprayJobs(sec);
+      if (jobs.length && !jobs.some(j => j.jobId === selected[key])) selected[key] = jobs[0].jobId;
+      if (!jobs.length) delete selected[key];
+      const sel = selected[key];
+      const chips = jobs.map(j => {
+        const n = sec.counters.reduce((a, c) => a + sprayUnits(sprayCounts, c.key, j.jobId), 0);
+        return `<button class="chip" data-stage="${key}" data-job="${j.jobId}" aria-pressed="${sel === j.jobId}"
+          aria-label="Select ${escapeHtml(j.jobName)} for ${escapeHtml(sec.name)}">
+          <span class="swatch" style="background:${(j.colour && j.colour.hex) || "#c9a961"}"></span>
+          ${j.batch ? j.batch + " · " : ""}${escapeHtml(j.jobName)}
+          ${n ? `<span class="chip-n">${n}</span>` : ""}
+        </button>`;
+      }).join("");
+      const addOptions = availableJobsForSpray(sec);
+      const rows = sec.counters.map(c => {
+        const mine = sel ? sprayUnits(sprayCounts, c.key, sel) : 0;
+        const all = sprayUnits(sprayCounts, c.key);
+        return `
+        <div class="sp-row">
+          <div class="sp-row-label"><b>${all}</b> ${all === 1 ? c.unit : c.units}${sel && mine !== all ? ` <span style="color:var(--ink3)">(${mine} this job)</span>` : ""}</div>
+          <button class="plus" data-sp="${c.key}" data-sec="${sec.key}" data-d="1" ${sel ? "" : "disabled"} aria-label="Add one ${c.unit} to ${escapeHtml(sec.name)}">+1</button>
+          <button class="minus" data-sp="${c.key}" data-sec="${sec.key}" data-d="-1" ${sel && mine > 0 ? "" : "disabled"} aria-label="Remove one ${c.unit} from ${escapeHtml(sec.name)}">−</button>
+        </div>`;
+      }).join("");
+      return `
+      <div class="card">
+        <div class="card-head"><div class="card-name">${escapeHtml(sec.name)}</div></div>
+        <div class="sp-sub">${escapeHtml(sec.sub)}</div>
+        <div class="chips">
+          ${chips}
+          <select class="chip chip-add sp-add" data-sp-add="${sec.key}" aria-label="Add another job to ${escapeHtml(sec.name)}" ${addOptions.length ? "" : "disabled"}>
+            <option value="">+ another job</option>
+            ${addOptions.map(j => `<option value="${j.jobId}">${escapeHtml(j.jobName)}</option>`).join("")}
+          </select>
+        </div>
+        ${sel ? "" : `<div class="behind-pill">No spray jobs today — pick one with “+ another job”</div>`}
+        ${rows}
+      </div>`;
+    }).join("");
+    $("sp-rates").textContent = `Lacquer rates used: about ${LACQUER_PER_DAY.cabinets} cabinets, ${LACQUER_PER_DAY.drawers} drawers or ${LACQUER_PER_DAY.spiceRacks} spice racks in a full day, so a drawer counts as ${w("lq_drawer")} of a cabinet and a spice rack as ${w("lq_spice")}. Tell the office if these are off.`;
+  }
+
   function setTab(tab) {
     activeTab = tab;
+    $("panel-sprayshop").style.display = tab === "sprayshop" ? "" : "none";
+    $("tab-sprayshop").setAttribute("aria-selected", tab === "sprayshop" ? "true" : "false");
     $("panel-today").style.display = tab === "today" ? "" : "none";
     $("panel-drawers").style.display = tab === "drawers" ? "" : "none";
     $("panel-weekplan").style.display = tab === "weekplan" ? "" : "none";
@@ -8380,7 +8613,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     $("tab-weekplan").setAttribute("aria-selected", tab === "weekplan" ? "true" : "false");
   }
 
-  function renderAll(fromSync) { renderPipe(); renderWeek(); renderStages(); renderYesterday(); renderNotes(); renderDrawers(); renderWeekPlan(fromSync); }
+  function renderAll(fromSync) { renderPipe(); renderWeek(); renderStages(); renderYesterday(); renderNotes(); renderDrawers(); renderWeekPlan(fromSync); renderSprayshop(fromSync); }
 
   function bump(stageKey, delta) {
     const jobId = selected[stageKey];
@@ -8422,6 +8655,7 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     if (b.dataset.addnote) { addNote(); return; }
     if (b.dataset.addbatch) { addDrawerBatch(); return; }
     if (b.dataset.batch) { setDrawerBatchDone(b.dataset.batch, b.dataset.done === "1"); return; }
+    if (b.dataset.sp) { sprayBump(b.dataset.sp, b.dataset.sec, parseInt(b.dataset.d, 10)); return; }
     if (b.dataset.k) { bump(b.dataset.k, parseInt(b.dataset.d, 10)); }
   };
   root.addEventListener("click", onClick);
@@ -8434,6 +8668,12 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
   // save on every keystroke while someone's still typing a number.
   const onChange = (e) => {
     const t = e.target;
+    // Checked first: the Sprayshop picker also carries the chip-add class
+    // (for its look), which the Today handler below would otherwise catch.
+    if (t && t.classList && t.classList.contains("sp-add")) {
+      if (t.value) addJobToSpraySection(t.dataset.spAdd, t.value);
+      return;
+    }
     if (t && t.classList && t.classList.contains("wp-input")) {
       setWeeklyTarget(t.dataset.wpDate, t.dataset.wpStage, t.dataset.wpJob, t.value);
     }
@@ -8504,10 +8744,15 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
       weekToDate = {}; weeklyTargets = {}; weeklyRemoved = {}; weeklyExtra = {}; weeklyFrozen = false;
       dayBaseline = {}; weekToDateBaseline = {};
       weekPlanBaseline = { targets: {}, removed: {}, extra: {}, frozen: false };
-      yesterday = {};
+      sprayCounts = {}; sprayPicks = []; sprayBaseline = {};
+      yesterday = {}; ySpray = {};
       try {
         const prev = await load(dayKeyFor(prevWorkingDay(curDate())));
         if (prev) { delete prev.offPlan; delete prev.notes; yesterday = prev; }
+      } catch (e) { /* recap just stays empty */ }
+      try {
+        const ps = await load(sprayKeyFor(prevWorkingDay(curDate())));
+        ySpray = (ps && ps.counts) || {};
       } catch (e) { /* recap just stays empty */ }
     });
     await pullNow();
@@ -8520,6 +8765,10 @@ function mountFloorBoard(root, planRef, weekPlanRef, holidaysSet) {
     try {
       const y = await load(dayKeyFor(prevWorkingDay(curDate())));
       if (y) { delete y.offPlan; delete y.notes; yesterday = y; }
+    } catch (e) { /* recap just stays empty */ }
+    try {
+      const ys = await load(sprayKeyFor(prevWorkingDay(curDate())));
+      ySpray = (ys && ys.counts) || {};
     } catch (e) { /* recap just stays empty */ }
     await pullNow();
     renderAll();
@@ -8623,6 +8872,7 @@ function FloorBoard({ scheduled, dayLayout }) {
           <button id="tab-today" className="tabbtn" data-tab="today" role="tab" aria-selected="true">Today</button>
           <button id="tab-weekplan" className="tabbtn" data-tab="weekplan" role="tab" aria-selected="false">This week</button>
           <button id="tab-drawers" className="tabbtn" data-tab="drawers" role="tab" aria-selected="false">Drawers</button>
+          <button id="tab-sprayshop" className="tabbtn" data-tab="sprayshop" role="tab" aria-selected="false">Sprayshop</button>
         </div>
         <div id="panel-today">
           <div className="pipe" id="pipe" />
@@ -8661,6 +8911,12 @@ function FloorBoard({ scheduled, dayLayout }) {
             </div>
             <div id="drawer-list" />
           </div>
+        </div>
+        <div id="panel-sprayshop" style={{ display: "none" }}>
+          <div className="sp-summary" id="sp-summary" />
+          <h2 className="sec">Sprayshop · pick the job, then tap as each coat is finished</h2>
+          <div className="stages" id="sprayshop" />
+          <div className="sp-rates" id="sp-rates" />
         </div>
       </div>
     </div>
